@@ -1,0 +1,8 @@
+flask
+pyyaml
+requests
+numpy
+psycopg2-binary
+sentence-transformers
+pypdf
+faiss-cpu

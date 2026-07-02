@@ -1,0 +1,46 @@
+bricks:
+  kairos-llm:
+    impl: local            # local | anthropic | openai (anthropic/openai are disabled/paid)
+    params:
+      model: gemini-2.5-flash
+      temperature: 0.7
+      max_tokens: 1024
+      api_key_env: GOOGLE_API_KEY   # only used if model routes to groq
+
+  kairos-embed:
+    impl: sentence_transformers
+    params:
+      model: all-MiniLM-L6-v2
+
+  kairos-retrieve:
+    impl: pgvector          # pgvector | faiss | chroma
+    params:
+      dsn_env: DATABASE_URL
+      top_k: 4
+      table: kairos_chunks
+
+  kairos-ingest:
+    sources: []
+    chunk_size: 500
+    chunk_overlap: 50
+
+  kairos-intent:
+    impl: keyword            # keyword | embedding | llm
+    params:
+      topics: [general, billing, technical, refund, life]
+      fallback: general
+      keywords:
+        billing: [invoice, payment, price, refund, charge]
+        technical: [bug, error, crash, install, api]
+        refund: [refund, reimburse, money back]
+        life: [home, country, house, breath]
+
+  kairos-chat:
+    system_prompt: "You are Kairos, a helpful support assistant. Use the provided context and cite sources as [n]. If context doesn't contain the answer, say so."
+    top_k: 4
+    history_window: 10
+
+  kairos-guardrails:
+    pii_rules: [email, phone, credit_card]
+    blocklist: [self-harm instructions, weapon synthesis, malware code]
+    min_confidence: 0

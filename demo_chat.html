@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Kairos Chat</title>
+<style>
+:root{--navy:#000080;--navy-light:#1a1ab8;--bg:#0a0a1a;--panel:#0f0f2d;--bubble-user:#000080;--bubble-bot:#16163a;--border:#2a2a55;}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:#eee;height:100vh;display:flex;flex-direction:column}
+header{background:var(--navy);padding:14px 20px;font-weight:bold;font-size:18px;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+#chat{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:70%;padding:10px 14px;border-radius:14px;line-height:1.4;white-space:pre-wrap;word-wrap:break-word}
+.user{align-self:flex-end;background:var(--bubble-user);border-bottom-right-radius:2px}
+.bot{align-self:flex-start;background:var(--bubble-bot);border-bottom-left-radius:2px}
+.tag{display:inline-block;background:var(--navy-light);padding:1px 7px;border-radius:8px;font-size:11px;margin-bottom:4px}
+.citations{font-size:11px;color:#9a9ac0;margin-top:6px}
+#inputBar{border-top:1px solid var(--border);background:var(--panel);padding:10px}
+#row{display:flex;gap:8px;align-items:center}
+#promptInput{flex:1;padding:12px;border-radius:20px;border:1px solid var(--border);background:#151538;color:#eee;font-size:14px}
+button{background:var(--navy);color:#fff;border:none;border-radius:18px;padding:10px 18px;cursor:pointer;font-weight:bold}
+button:hover{background:var(--navy-light)}
+#attachBtn{border-radius:50%;width:40px;height:40px;padding:0;font-size:16px}
+#fileInput{display:none}
+#fileName{font-size:12px;color:#9a9ac0;align-self:center}
+::-webkit-scrollbar{width:8px}
+::-webkit-scrollbar-thumb{background:var(--navy-light);border-radius:4px}
+</style>
+</head>
+<body>
+<header>🧭 Kairos Chat</header>
+
+<div id="chat"></div>
+
+<div id="inputBar">
+  <div id="row">
+    <input type="file" id="fileInput" onchange="onFileChosen()">
+    <button id="attachBtn" onclick="document.getElementById('fileInput').click()" title="Ingest a document into the knowledge base">📎</button>
+    <span id="fileName"></span>
+    <input type="text" id="promptInput" placeholder="Type a message..." onkeydown="if(event.key==='Enter')send()">
+    <button onclick="send()">Send</button>
+  </div>
+</div>
+
+<script>
+const API = "http://127.0.0.1:5050";
+const CONVERSATION_ID = "web-" + Math.random().toString(36).slice(2);
+
+function addMsg(text, who, tag, citations){
+  const chat = document.getElementById('chat');
+  const div = document.createElement('div');
+  div.className = "msg " + who;
+  if(tag){
+    const t = document.createElement('div');
+    t.className = "tag"; t.textContent = tag;
+    div.appendChild(t); div.appendChild(document.createElement('br'));
+  }
+  div.appendChild(document.createTextNode(text));
+  if(citations && citations.length){
+    const c = document.createElement('div');
+    c.className = "citations";
+    c.textContent = "Sources: " + citations.map(x => `${x.source} (${x.score.toFixed(2)})`).join(", ");
+    div.appendChild(c);
+  }
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+async function onFileChosen(){
+  const f = document.getElementById('fileInput').files[0];
+  if(!f) return;
+  document.getElementById('fileName').textContent = "📄 " + f.name;
+  const status = addMsg("Ingesting " + f.name + "...", "bot", "system");
+  const fd = new FormData();
+  fd.append("file", f);
+  try{
+    const res = await fetch(API + "/api/ingest", {method:"POST", body:fd});
+    const data = await res.json();
+    status.remove();
+    document.getElementById('fileName').textContent = "";
+    addMsg(data.ok ? `Ingested ${f.name} (${data.n_chunks_indexed} chunks added to the knowledge base).` : "Error: " + data.error, "bot", "system");
+  }catch(e){
+    status.textContent = "Request failed: " + e;
+  }
+}
+
+async function send(){
+  const promptEl = document.getElementById('promptInput');
+  const message = promptEl.value.trim();
+  if(!message) return;
+  addMsg(message, "user");
+  promptEl.value = "";
+  const thinking = addMsg("...", "bot", "thinking");
+
+  try{
+    const res = await fetch(API + "/api/chat", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({conversation_id: CONVERSATION_ID, message})
+    });
+    const data = await res.json();
+    thinking.remove();
+    if(!data.ok){ addMsg("Error: " + data.error, "bot", "system"); return; }
+    addMsg(data.reply, "bot", data.topic ? ("topic: " + data.topic) : null, data.citations);
+  }catch(e){
+    thinking.textContent = "Request failed: " + e;
+  }
+}
+</script>
+</body>
+</html>

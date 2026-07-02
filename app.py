@@ -1,0 +1,93 @@
+import os
+import yaml
+from flask import Flask, request, jsonify, send_from_directory
+
+from kairos.bricks.llm import llm_registry
+from kairos.bricks.embed import embed_registry
+from kairos.bricks.retrieve import retrieve_registry
+from kairos.bricks.intent import intent_registry
+from kairos.bricks.intent.embedding_plugin import EmbeddingIntent
+from kairos.bricks.intent.llm_plugin import LLMIntent
+from kairos.bricks.ingest.engine import IngestEngine
+from kairos.bricks.chat.engine import ChatEngine
+from kairos.bricks.guardrails.engine import GuardrailsEngine
+from kairos.memory import Memory
+
+with open("config.yaml") as f:
+    CONFIG = yaml.safe_load(f)["bricks"]
+
+llm = llm_registry.create(CONFIG["kairos-llm"]["impl"], **CONFIG["kairos-llm"]["params"])
+embed = embed_registry.create(CONFIG["kairos-embed"]["impl"], **CONFIG["kairos-embed"]["params"])
+retrieve = retrieve_registry.create(CONFIG["kairos-retrieve"]["impl"], **CONFIG["kairos-retrieve"]["params"])
+guardrails = GuardrailsEngine(**CONFIG["kairos-guardrails"])
+memory = Memory(window=CONFIG["kairos-chat"]["history_window"], llm_brick=llm)
+
+intent = None
+intent_cfg = CONFIG.get("kairos-intent")
+if intent_cfg:
+    impl = intent_cfg["impl"]
+    params = dict(intent_cfg["params"])
+    if impl == "keyword":
+        intent = intent_registry.create("keyword", **params)
+    elif impl == "embedding":
+        intent = EmbeddingIntent(embed_brick=embed, **params)
+    elif impl == "llm":
+        intent = LLMIntent(llm_brick=llm, **params)
+
+chat_engine = ChatEngine(
+    llm=llm, embed=embed, retrieve=retrieve, memory=memory, guardrails=guardrails, intent=intent,
+    system_prompt=CONFIG["kairos-chat"]["system_prompt"],
+    top_k=CONFIG["kairos-chat"]["top_k"],
+    history_window=CONFIG["kairos-chat"]["history_window"],
+)
+
+ingest_engine = IngestEngine(
+    embed, retrieve,
+    chunk_size=CONFIG["kairos-ingest"]["chunk_size"],
+    chunk_overlap=CONFIG["kairos-ingest"]["chunk_overlap"],
+)
+
+app = Flask(__name__, static_folder=".")
+
+
+@app.after_request
+def cors(resp):
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    resp.headers["Access-Control-Allow-Methods"] = "POST, GET, OPTIONS"
+    return resp
+
+
+@app.route("/")
+def index():
+    return send_from_directory(".", "demo_chat.html")
+
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    data = request.get_json()
+    conv_id = data.get("conversation_id", "default")
+    message = data.get("message")
+    try:
+        result = chat_engine.turn(conv_id, message)
+        return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route("/api/ingest", methods=["POST"])
+def api_ingest():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"ok": False, "error": "No file uploaded"}), 400
+    path = os.path.join(".", "uploaded_" + f.filename)
+    f.save(path)
+    try:
+        result = ingest_engine.run([path])
+        return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5050, debug=False)

@@ -1,4 +1,8 @@
 import os
+from dotenv import load_dotenv
+load_dotenv()
+
+import os
 import yaml
 from flask import Flask, request, jsonify, send_from_directory
 
@@ -12,6 +16,7 @@ from kairos.bricks.ingest.engine import IngestEngine
 from kairos.bricks.chat.engine import ChatEngine
 from kairos.bricks.guardrails.engine import GuardrailsEngine
 from kairos.memory import Memory
+from kairos.tracing import Tracer
 
 with open("config.yaml") as f:
     CONFIG = yaml.safe_load(f)["bricks"]
@@ -21,6 +26,7 @@ embed = embed_registry.create(CONFIG["kairos-embed"]["impl"], **CONFIG["kairos-e
 retrieve = retrieve_registry.create(CONFIG["kairos-retrieve"]["impl"], **CONFIG["kairos-retrieve"]["params"])
 guardrails = GuardrailsEngine(**CONFIG["kairos-guardrails"])
 memory = Memory(window=CONFIG["kairos-chat"]["history_window"], llm_brick=llm)
+tracer = Tracer(**CONFIG.get("kairos-tracing", {"enabled": True}))
 
 intent = None
 intent_cfg = CONFIG.get("kairos-intent")
@@ -35,14 +41,14 @@ if intent_cfg:
         intent = LLMIntent(llm_brick=llm, **params)
 
 chat_engine = ChatEngine(
-    llm=llm, embed=embed, retrieve=retrieve, memory=memory, guardrails=guardrails, intent=intent,
+    llm=llm, embed=embed, retrieve=retrieve, memory=memory, guardrails=guardrails, intent=intent, tracer=tracer,
     system_prompt=CONFIG["kairos-chat"]["system_prompt"],
     top_k=CONFIG["kairos-chat"]["top_k"],
     history_window=CONFIG["kairos-chat"]["history_window"],
 )
 
 ingest_engine = IngestEngine(
-    embed, retrieve,
+    embed, retrieve, llm_brick=llm,
     chunk_size=CONFIG["kairos-ingest"]["chunk_size"],
     chunk_overlap=CONFIG["kairos-ingest"]["chunk_overlap"],
 )
@@ -68,9 +74,18 @@ def api_chat():
     data = request.get_json()
     conv_id = data.get("conversation_id", "default")
     message = data.get("message")
+    source = data.get("source") or None
     try:
-        result = chat_engine.turn(conv_id, message)
+        result = chat_engine.turn(conv_id, message, source=source)
         return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route("/api/sources", methods=["GET"])
+def api_sources():
+    try:
+        return jsonify({"ok": True, "sources": retrieve.list_sources()})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 400
 
@@ -78,12 +93,13 @@ def api_chat():
 @app.route("/api/ingest", methods=["POST"])
 def api_ingest():
     f = request.files.get("file")
+    name = request.form.get("name") or None
     if not f:
         return jsonify({"ok": False, "error": "No file uploaded"}), 400
     path = os.path.join(".", "uploaded_" + f.filename)
     f.save(path)
     try:
-        result = ingest_engine.run([path])
+        result = ingest_engine.run([path], source=name)
         return jsonify({"ok": True, **result})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 400

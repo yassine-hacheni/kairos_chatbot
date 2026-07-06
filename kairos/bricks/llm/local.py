@@ -1,4 +1,5 @@
 import os
+import time
 import requests
 from .base import BaseLLM
 from . import llm_registry
@@ -13,17 +14,21 @@ MODEL_MAP = {
     "Qwen/Qwen2.5-7B-Instruct": "huggingface", "microsoft/Phi-3.5-mini-instruct": "huggingface",
 }
 
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
 
 @llm_registry.register("local")
 class LocalLLM(BaseLLM):
     """Free/local providers only: Ollama, Groq, Gemini free tier, HuggingFace."""
 
     def __init__(self, model, temperature=0.7, max_tokens=1024, api_key_env=None,
-                 ollama_host="http://localhost:11434", **_):
+                 ollama_host="http://localhost:11434", max_retries=8, retry_backoff_seconds=1.5, **_):
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.ollama_host = ollama_host
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
         self.provider = MODEL_MAP.get(model)
         if not self.provider:
             raise ValueError(f"Unknown/unsupported free model '{model}'. Add it to MODEL_MAP.")
@@ -33,8 +38,24 @@ class LocalLLM(BaseLLM):
         system = next((m["content"] for m in messages if m["role"] == "system"), "You are a helpful assistant.")
         convo = [m for m in messages if m["role"] != "system"]
         handler = getattr(self, f"_call_{self.provider}")
-        text = handler(system, convo)
-        return {"text": text, "usage": {}}
+
+        last_error = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                text = handler(system, convo)
+                return {"text": text, "usage": {}}
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else None
+                last_error = e
+                if status not in RETRYABLE_STATUS_CODES or attempt == self.max_retries:
+                    raise
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                last_error = e
+                if attempt == self.max_retries:
+                    raise
+            wait = self.retry_backoff_seconds * (2 ** (attempt - 1))
+            time.sleep(wait)
+        raise last_error  # pragma: no cover — loop always returns or raises above
 
     def _call_ollama(self, system, convo):
         payload = {"model": self.model, "messages": [{"role": "system", "content": system}] + convo, "stream": False}

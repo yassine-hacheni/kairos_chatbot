@@ -4,12 +4,11 @@ import psycopg2
 from psycopg2.extras import execute_values, RealDictCursor
 from .base import BaseRetriever
 from . import retrieve_registry
-from dotenv import load_dotenv
+
 
 @retrieve_registry.register("pgvector")
 class PgVectorRetriever(BaseRetriever):
     def __init__(self, dsn_env="DATABASE_URL", top_k=4, table="kairos_chunks", dim=384, **_):
-        load_dotenv()
         self.dsn = os.getenv(dsn_env)
         if not self.dsn:
             raise EnvironmentError(f"Missing {dsn_env} env var (postgres connection string).")
@@ -51,3 +50,8 @@ class PgVectorRetriever(BaseRetriever):
                                  FROM {self.table} ORDER BY embedding <=> %s::vector LIMIT %s""",
                             (query_vector, query_vector, k))
             return cur.fetchall()
+
+    def list_sources(self):
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT DISTINCT source FROM {self.table} ORDER BY source;")
+            return [r[0] for r in cur.fetchall()]

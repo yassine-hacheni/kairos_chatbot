@@ -14,4 +14,4 @@ class KeywordIntent(BaseIntent):
         for topic, kws in self.keywords.items():
             if any(kw.lower() in low for kw in kws):
                 return {"topic": topic, "confidence": 0.9}
-        return {"topic": self.fallback, "confidence": 0.3}
+        return {"topic": self.fallback, "confidence": 0.5}

@@ -6,11 +6,13 @@ bricks:
       temperature: 0.7
       max_tokens: 1024
       api_key_env: GOOGLE_API_KEY   # only used if model routes to groq
+      max_retries: 8              # retries on 429/500/502/503/504 and connection errors
+      retry_backoff_seconds: 1.5  # exponential backoff: 1.5s, 3s, 6s, 12s, ...
 
   kairos-embed:
     impl: sentence_transformers
     params:
-      model: all-MiniLM-L6-v2
+      model: BAAI/bge-m3   # 1024-dim. Was all-MiniLM-L6-v2 (384-dim) — see note below.
 
   kairos-retrieve:
     impl: pgvector          # pgvector | faiss | chroma
@@ -18,6 +20,7 @@ bricks:
       dsn_env: DATABASE_URL
       top_k: 4
       table: kairos_chunks
+      dim: 1024              # must match kairos-embed's output size (bge-m3=1024, MiniLM-L6-v2=384)
 
   kairos-ingest:
     sources: []
@@ -27,13 +30,14 @@ bricks:
   kairos-intent:
     impl: keyword            # keyword | embedding | llm
     params:
-      topics: [general, billing, technical, refund, life]
+      topics: [general, billing, technical, refund, startup]
       fallback: general
       keywords:
         billing: [invoice, payment, price, refund, charge]
         technical: [bug, error, crash, install, api]
         refund: [refund, reimburse, money back]
-        life: [home, country, house, breath]
+        stratup: [juridique, entreprise, Label]
+
 
   kairos-chat:
     system_prompt: "You are Kairos, a helpful support assistant. Use the provided context and cite sources as [n]. If context doesn't contain the answer, say so."
@@ -43,4 +47,8 @@ bricks:
   kairos-guardrails:
     pii_rules: [email, phone, credit_card]
     blocklist: [self-harm instructions, weapon synthesis, malware code]
-    min_confidence: 0
+    min_confidence: 0.2
+
+  kairos-tracing:
+    enabled: true   # sends spans/generations to Langfuse; needs LANGFUSE_PUBLIC_KEY,
+                     # LANGFUSE_SECRET_KEY, LANGFUSE_HOST set in .env

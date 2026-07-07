@@ -9,15 +9,26 @@ bricks:
       max_retries: 8              # retries on 429/500/502/503/504 and connection errors
       retry_backoff_seconds: 1.5  # exponential backoff: 1.5s, 3s, 6s, 12s, ...
 
+
+  kairos-llmguard:
+    impl: local            # local | anthropic | openai (anthropic/openai are disabled/paid)
+    params:
+      model: openai/gpt-oss-120b
+      temperature: 0.7
+      max_tokens: 1024
+      api_key_env: GROQ_API_KEY   # only used if model routes to groq
+      max_retries: 8              # retries on 429/500/502/503/504 and connection errors
+      retry_backoff_seconds: 1.5  # exponential backoff: 1.5s, 3s, 6s, 12s, ...
+
   kairos-embed:
     impl: sentence_transformers
     params:
       model: BAAI/bge-m3   # 1024-dim. Was all-MiniLM-L6-v2 (384-dim) — see note below.
 
   kairos-retrieve:
-    impl: pgvector          # pgvector | faiss | chroma
+    impl: tidb          # pgvector | faiss | chroma | tidb
     params:
-      dsn_env: DATABASE_URL
+      dsn_env: tiDB_URL
       top_k: 4
       table: kairos_chunks
       dim: 1024              # must match kairos-embed's output size (bge-m3=1024, MiniLM-L6-v2=384)
@@ -30,24 +41,50 @@ bricks:
   kairos-intent:
     impl: keyword            # keyword | embedding | llm
     params:
-      topics: [general, billing, technical, refund, startup]
+      topics: [general, billing, technical, refund]
       fallback: general
       keywords:
         billing: [invoice, payment, price, refund, charge]
         technical: [bug, error, crash, install, api]
         refund: [refund, reimburse, money back]
-        stratup: [juridique, entreprise, Label]
-
 
   kairos-chat:
     system_prompt: "You are Kairos, a helpful support assistant. Use the provided context and cite sources as [n]. If context doesn't contain the answer, say so."
-    top_k: 4
+    top_k: 4          # final number of chunks fed to the LLM, after reranking
+    retrieve_k: 8     # number of candidates pulled from kairos-retrieve before reranking
     history_window: 10
 
+  kairos-rerank:
+    impl: cross_encoder
+    params:
+      model: cross-encoder/ms-marco-MiniLM-L-6-v2
+
   kairos-guardrails:
-    pii_rules: [email, phone, credit_card]
+    # ---- input (pre-LLM): blocks the turn outright ----
+    max_input_chars: 4000
+    allowed_languages: null        # e.g. [en, fr] to restrict; null = no restriction
     blocklist: [self-harm instructions, weapon synthesis, malware code]
+    check_prompt_injection: true
+    use_llm_injection_check: false # extra LLM call for ambiguous cases (slower, more reliable)
+    check_malicious_code: true
+    check_spam: true
+    spam_max_url_count: 3
+    spam_repetition_threshold: 0.5
+
+    # ---- output (post-LLM): redacts/flags, doesn't block ----
+    pii_rules: [email, phone, credit_card, ssn, iban]
+    check_secrets: true
+    check_toxicity: true
+    toxic_words: []                # extends the default baseline lexicon
+    check_internal_prompt_leak: true
+    expected_output_format: null   # "json" to validate structured output
+    check_hallucination: false     # extra LLM call to verify groundedness (slower, more reliable)
     min_confidence: 0.2
+
+  kairos-ratelimit:
+    messages_per_minute: 5
+    uploads_per_minute: 2
+    requests_per_hour: 100
 
   kairos-tracing:
     enabled: true   # sends spans/generations to Langfuse; needs LANGFUSE_PUBLIC_KEY,

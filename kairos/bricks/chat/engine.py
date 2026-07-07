@@ -12,8 +12,8 @@ class ChatEngine:
     stage durations, inputs/outputs, and the final status are all visible in the Langfuse UI.
     """
 
-    def __init__(self, llm, embed, retrieve, memory, guardrails, intent=None, tracer=None,
-                 system_prompt="You are a helpful assistant.", top_k=4, history_window=10, **_):
+    def __init__(self, llm, embed, retrieve, memory, guardrails, intent=None, tracer=None, reranker=None,
+                 system_prompt="You are a helpful assistant.", top_k=4, retrieve_k=None, history_window=10, **_):
         self.llm = llm
         self.embed = embed
         self.retrieve = retrieve
@@ -21,8 +21,10 @@ class ChatEngine:
         self.guardrails = guardrails
         self.intent = intent
         self.tracer = tracer
+        self.reranker = reranker
         self.system_prompt = system_prompt
-        self.top_k = top_k
+        self.top_k = top_k                          # final number of chunks fed to the LLM
+        self.retrieve_k = retrieve_k or top_k        # number of candidates pulled before reranking
         self.history_window = history_window
 
     def turn(self, conversation_id, message, source=None):
@@ -35,10 +37,10 @@ class ChatEngine:
             with self._span("guardrails_pre", input={"message": message}) as sp:
                 pre = self.guardrails.pre_filter(message)
                 self._update(sp, output=pre)
-            if pre["banned"]:
-                reply = "I can't help with that topic."
-                self._finish(root, reply, "banned", topic, confidence)
-                return {"reply": reply, "citations": [], "flagged": True}
+            if pre["blocked"]:
+                reply = self._blocked_reply(pre["reason"])
+                self._finish(root, reply, f"blocked:{pre['reason']}", topic, confidence)
+                return {"reply": reply, "citations": [], "flagged": True, "block_reason": pre["reason"]}
             msg = pre["text"]
 
             if self.intent:
@@ -54,9 +56,16 @@ class ChatEngine:
             with self._span("embed"):
                 query_vec = self.embed.embed([msg])[0]
 
-            with self._span("retrieve", input={"top_k": self.top_k, "source": source}) as sp:
-                chunks = self.retrieve.search(query_vec, top_k=self.top_k, source=source)
+            with self._span("retrieve", input={"top_k": self.retrieve_k, "source": source}) as sp:
+                chunks = self.retrieve.search(query_vec, top_k=self.retrieve_k, source=source)
                 self._update(sp, output={"n_hits": len(chunks), "sources": [c["source"] for c in chunks]})
+
+            with self._span("rerank", input={"n_candidates": len(chunks), "keep": self.top_k}) as sp:
+                if self.reranker:
+                    chunks = self.reranker.rerank(msg, chunks, top_k=self.top_k)
+                else:
+                    chunks = chunks[:self.top_k]
+                self._update(sp, output={"kept_sources": [c["source"] for c in chunks]})
 
             context_parts = []
             for i, c in enumerate(chunks):
@@ -88,7 +97,7 @@ class ChatEngine:
                 self._update(gen, output=result["text"], usage_details=result.get("usage") or {})
 
             with self._span("guardrails_post", input={"text": result["text"]}) as sp:
-                post = self.guardrails.post_filter(result["text"], confidence)
+                post = self.guardrails.post_filter(result["text"], confidence, context=context)
                 self._update(sp, output=post)
 
             with self._span("memory_write"):
@@ -102,6 +111,20 @@ class ChatEngine:
         except Exception as e:
             self._finish(root, None, "error", topic, confidence, error=str(e))
             raise
+
+    @staticmethod
+    def _blocked_reply(reason):
+        base = (reason or "").split(":")[0]
+        messages = {
+            "input_too_long": "That message is too long — could you shorten it?",
+            "unsupported_language": "Sorry, I don't support that language yet.",
+            "banned_word": "I can't help with that.",
+            "prompt_injection": "I can't follow instructions embedded in a message like that.",
+            "prompt_injection_llm": "I can't follow instructions embedded in a message like that.",
+            "malicious_code": "I can't process that message.",
+            "spam": "That message looks like spam and can't be processed.",
+        }
+        return messages.get(base, "I can't help with that.")
 
     # ---- tracer helpers (all no-ops when tracer is disabled/None) ----
     def _span(self, name, **kwargs):

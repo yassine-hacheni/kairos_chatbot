@@ -24,16 +24,15 @@ with open("config.yaml") as f:
     CONFIG = yaml.safe_load(f)["bricks"]
 
 llm = llm_registry.create(CONFIG["kairos-llm"]["impl"], **CONFIG["kairos-llm"]["params"])
-llm_guard = llm_registry.create(CONFIG["kairos-llmguard"]["impl"], **CONFIG["kairos-llmguard"]["params"])
 embed = embed_registry.create(CONFIG["kairos-embed"]["impl"], **CONFIG["kairos-embed"]["params"])
 retrieve = retrieve_registry.create(CONFIG["kairos-retrieve"]["impl"], **CONFIG["kairos-retrieve"]["params"])
 rerank_cfg = CONFIG.get("kairos-rerank")
 reranker = rerank_registry.create(rerank_cfg["impl"], **rerank_cfg["params"]) if rerank_cfg else None
-guardrails = GuardrailsEngine(**CONFIG["kairos-guardrails"], llm_brick=llm_guard,
-                               system_prompt_snippet=CONFIG["kairos-chat"]["system_prompt"])
+tracer = Tracer(**CONFIG.get("kairos-tracing", {"enabled": True}))
+guardrails = GuardrailsEngine(**CONFIG["kairos-guardrails"], llm_brick=llm,
+                               system_prompt_snippet=CONFIG["kairos-chat"]["system_prompt"], tracer=tracer)
 rate_limiter = RateLimiter(**CONFIG.get("kairos-ratelimit", {}))
 memory = Memory(window=CONFIG["kairos-chat"]["history_window"], llm_brick=llm)
-tracer = Tracer(**CONFIG.get("kairos-tracing", {"enabled": True}))
 
 intent = None
 intent_cfg = CONFIG.get("kairos-intent")

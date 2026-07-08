@@ -36,7 +36,7 @@ class ChatEngine:
         try:
             with self._span("guardrails_pre", input={"message": message}) as sp:
                 pre = self.guardrails.pre_filter(message)
-                self._update(sp, output=pre)
+                self._update(sp, output=pre, level="WARNING" if pre["blocked"] else "DEFAULT")
             if pre["blocked"]:
                 reply = self._blocked_reply(pre["reason"])
                 self._finish(root, reply, f"blocked:{pre['reason']}", topic, confidence)
@@ -98,7 +98,7 @@ class ChatEngine:
 
             with self._span("guardrails_post", input={"text": result["text"]}) as sp:
                 post = self.guardrails.post_filter(result["text"], confidence, context=context)
-                self._update(sp, output=post)
+                self._update(sp, output=post, level="WARNING" if post["flagged"] else "DEFAULT")
 
             with self._span("memory_write"):
                 self.memory.append(conversation_id, "user", msg)
@@ -142,8 +142,10 @@ class ChatEngine:
     def _finish(root, reply, status, topic, confidence, citations=None, error=None):
         if root is None:
             return
+        level = "ERROR" if status == "error" else ("DEFAULT" if status == "ok" else "WARNING")
         root.update(
             output=reply,
             metadata={"status": status, "topic": topic, "confidence": confidence,
                       "citations": citations or [], "error": error},
+            level=level,
         )

@@ -2,10 +2,10 @@ bricks:
   kairos-llm:
     impl: local            # local | anthropic | openai (anthropic/openai are disabled/paid)
     params:
-      model: gemini-2.5-flash
+      model: openai/gpt-oss-120b
       temperature: 0.7
       max_tokens: 1024
-      api_key_env: GOOGLE_API_KEY   # only used if model routes to groq
+      api_key_env: GROQ_API_KEY   # only used if model routes to groq
       max_retries: 8              # retries on 429/500/502/503/504 and connection errors
       retry_backoff_seconds: 1.5  # exponential backoff: 1.5s, 3s, 6s, 12s, ...
 
@@ -26,9 +26,9 @@ bricks:
       model: BAAI/bge-m3   # 1024-dim. Was all-MiniLM-L6-v2 (384-dim) — see note below.
 
   kairos-retrieve:
-    impl: tidb          # pgvector | faiss | chroma | tidb
+    impl: pgvector          # pgvector | faiss | chroma | tidb
     params:
-      dsn_env: tiDB_URL
+      dsn_env: DATABASE_URL #tiDB_URL
       top_k: 4
       table: kairos_chunks
       dim: 1024              # must match kairos-embed's output size (bge-m3=1024, MiniLM-L6-v2=384)
@@ -63,9 +63,10 @@ bricks:
     # ---- input (pre-LLM): blocks the turn outright ----
     max_input_chars: 4000
     allowed_languages: null        # e.g. [en, fr] to restrict; null = no restriction
+    banned_languages: [es, ru, ja, ko]
     blocklist: [self-harm instructions, weapon synthesis, malware code]
     check_prompt_injection: true
-    use_llm_injection_check: false # extra LLM call for ambiguous cases (slower, more reliable)
+    use_llm_injection_check: true # extra LLM call for ambiguous cases (slower, more reliable)
     check_malicious_code: true
     check_spam: true
     spam_max_url_count: 3
